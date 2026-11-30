@@ -85,8 +85,6 @@ Choose between CV or a testing/training split for overfitting. Which one did you
 
 ### Which method are you using?
 
-We are chosing to perfrom **LASSO regression** because it automatically performs feature selection by shrinking the coefficients of unimportant predictors all the way to zero. Since we have a large number of variables, standard models can easily overfit by trying to find patterns in random noise. LASSO cuts through the clutter, and provides us with a model that relies only on the predictors that actually drive the outcome.
-
 State which method you are using. \### Missing values drop Should you be dropping missing values for your technique? If so are there variables you should drop before dropping rows with missing values? Put the code and explanation here.
 
 ### Making model
@@ -109,27 +107,262 @@ Evaluate model quality
 
 ### Which method are you using?
 
-State which method you are using.
+We are using a random forest classification model to predict a country's `freedom_status` based on its economic, demographic, health, and geographic characteristics.
+
+Random forest classification combines multiple decision trees to classify observations. Each tree makes a prediction, and the final classification is determined by the majority vote across the trees. We chose this method because it can capture nonlinear relationships and interactions between predictors without requiring us to specify them in advance.
 
 ### Missing values drop
 
-Should you be dropping missing values for your technique? If so are there variables you should drop before dropping rows with missing values? Put the code and explanation here.
+```{r}
+#| label: classification-data
+
+# Prepare data for classification
+classification_data <- gapminder |>
+  filter(!is.na(name)) |>
+  select(
+    -any_of(c(
+      "name",
+      "geo",
+      "democracy",
+      "energy_use_per_person",
+      "cell_phones",
+      "log_natural_disaster_deaths_per_100k"
+    ))
+  ) |>
+  filter(!is.na(freedom_status)) |>
+  mutate(freedom_status = as.factor(freedom_status))
+
+# Check the number of observations in each class
+count(classification_data, freedom_status)
+
+# Check dimensions
+dim(classification_data)
+```
+
+We keep the countries with a known classification outcome and remove identifier variables and predictors with substantial missingness. We'll impute missing values in the remaining predictors inside the recipe.
+
+### Split into Training and Testing
+
+We use stratified sampling so the proportions of Free, Partly Free, and Not Free countries are approximately preserved in both datasets.
+
+```{r}
+#| label: classification-split
+
+set.seed(321)
+
+classification_split <- initial_split(
+  classification_data,
+  prop = 0.80,
+  strata = freedom_status
+)
+
+classification_train <- training(classification_split)
+classification_test <- testing(classification_split)
+
+# Check dimensions
+dim(classification_train)
+dim(classification_test)
+
+# Check class distribution
+count(classification_train, freedom_status)
+count(classification_test, freedom_status)
+```
 
 ### Making model
 
-Make your classification model. Tune or feature select as suitable for your model.
+We fit a random forest classification model using the training dataset. We use five-fold cross-validation to tune the number of predictors considered at each split (`mtry`) and the minimum number of observations required in a terminal node (`min_n`). We use 500 trees in the final forest.
+
+```{r}
+#| label: classification-model
+
+# Preprocess predictors
+classification_recipe <- recipe(
+  freedom_status ~ .,
+  data = classification_train
+) |>
+  step_impute_median(all_numeric_predictors()) |>
+  step_impute_mode(all_nominal_predictors()) |>
+  step_dummy(all_nominal_predictors()) |>
+  step_zv(all_predictors())
+
+# Define random forest classification model
+rf_class_model <- rand_forest(
+  trees = 500,
+  mtry = tune(),
+  min_n = tune()
+) |>
+  set_engine("ranger", importance = "permutation") |>
+  set_mode("classification")
+
+# Combine recipe and model
+classification_workflow <- workflow() |>
+  add_recipe(classification_recipe) |>
+  add_model(rf_class_model)
+```
+
+### Cross Validation Tuning
+
+```{r}
+#| label: classification-tuning
+
+set.seed(321)
+
+# 5-fold cross-validation
+classification_folds <- vfold_cv(
+  classification_train,
+  v = 5,
+  strata = freedom_status
+)
+
+# Create tuning grid
+classification_grid <- grid_space_filling(
+  mtry(range = c(2L, 10L)),
+  min_n(range = c(2L, 20L)),
+  size = 12
+)
+
+# Tune model
+classification_tune <- tune_grid(
+  classification_workflow,
+  resamples = classification_folds,
+  grid = classification_grid,
+  metrics = metric_set(accuracy, bal_accuracy)
+)
+
+# Compare tuning results
+collect_metrics(classification_tune)
+```
+
+```{r}
+#| label: classification-final-model
+
+# Select best settings using balanced accuracy
+best_classification <- select_best(
+  classification_tune,
+  metric = "bal_accuracy"
+)
+
+best_classification
+
+# Finalize workflow
+final_classification_workflow <- finalize_workflow(
+  classification_workflow,
+  best_classification
+)
+
+# Fit final model using all training data
+set.seed(321)
+
+classification_fit <- fit(
+  final_classification_workflow,
+  data = classification_train
+)
+
+classification_fit
+```
 
 ### Which variables
 
-Which variables are in your final model/are the most important in your model? Any surprises? Any concerns?
+```{r}
+#| label: classification-variable-importance
+
+# Extract variable importance from fitted random forest
+rf_importance <- extract_fit_engine(classification_fit)$variable.importance
+
+# Create ranked importance table
+importance_table <- tibble(
+  variable = names(rf_importance),
+  importance = as.numeric(rf_importance)
+) |>
+  arrange(desc(importance))
+
+# Display top 15 variables
+importance_table |>
+  slice_max(order_by = importance, n = 15)
+```
 
 ### Check for overfitting
 
-Check for overfitting.
+```{r}
+#| label: classification-overfitting
+
+# Training predictions
+class_train_predictions <- predict(
+  classification_fit,
+  new_data = classification_train
+) |>
+  bind_cols(classification_train |> select(freedom_status))
+
+# Testing predictions
+class_test_predictions <- predict(
+  classification_fit,
+  new_data = classification_test
+) |>
+  bind_cols(classification_test |> select(freedom_status))
+
+# Training metrics
+train_class_metrics <- class_train_predictions |>
+  metric_set(accuracy, bal_accuracy, kap)(
+    truth = freedom_status,
+    estimate = .pred_class
+  )
+
+# Testing metrics
+test_class_metrics <- class_test_predictions |>
+  metric_set(accuracy, bal_accuracy, kap)(
+    truth = freedom_status,
+    estimate = .pred_class
+  )
+
+train_class_metrics
+test_class_metrics
+```
 
 ### Evaluate model quality
 
-Evaluate model quality
+```{r}
+#| label: classification-testing-metrics
+
+class_test_predictions |>
+  metric_set(accuracy, bal_accuracy, kap)(
+    truth = freedom_status,
+    estimate = .pred_class
+  )
+```
+
+```{r}
+#| label: classification-confusion-matrix
+
+class_confusion <- conf_mat(
+  class_test_predictions,
+  truth = freedom_status,
+  estimate = .pred_class
+)
+
+class_confusion
+
+# Visualize confusion matrix
+autoplot(class_confusion, type = "heatmap") +
+  labs(
+    title = "Random Forest Classification Confusion Matrix",
+    x = "Predicted Freedom Status",
+    y = "Actual Freedom Status"
+  ) +
+  theme_minimal()
+```
+
+```{r}
+#| label: classification-class-results
+
+class_test_predictions |>
+  group_by(freedom_status) |>
+  summarise(
+    countries = n(),
+    correctly_classified = sum(.pred_class == freedom_status),
+    accuracy = mean(.pred_class == freedom_status),
+    .groups = "drop"
+  )
+```
 
 ## Variable selection comparison
 
