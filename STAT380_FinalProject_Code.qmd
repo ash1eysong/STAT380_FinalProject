@@ -21,6 +21,8 @@ This is the template document for the final project. You must use the template d
 Put whatever libraries you use here.
 
 ```{r}
+#| label: libraries
+
 library(tidyverse)
 library(ggplot2)
 library(tidymodels)
@@ -31,6 +33,8 @@ library(rpart.plot)
 Load the data here
 
 ```{r}
+#| label: data-import
+
 gapminder <- read_csv("gapminder_final_F26.csv")
 ```
 
@@ -41,9 +45,12 @@ For this section: Check for variables with missing data, units of variables, and
 ### Checking for missing data
 
 Check all variables for missing data. Which variables should you think about removing before modeling if missing data will cause problems? Do not remove them now, but do list them.
+
 From checking for missing data, we think that Democracy, Energy Use Per Person, Cell Phones, and Natural Disaster Deaths variables should be removed before modeling.
 
 ```{r}
+#| label: missing-value-checking
+
 na_summary <- gapminder %>%
   summarise(across(everything(), ~ sum(is.na(.))))
 na_summary
@@ -52,9 +59,12 @@ na_summary
 ### Units of variables
 
 Looking at the variables are there any where the units are not controlled for population? Fix that now. Any other concerns about units of measurement?
+
 The only variable that is not controlled for population is natural disaster deaths. There are some variables that are based on the entire population like GDP and other variables that are based on 100k people. However, this shouldn't be an issue as the metrics are population-adjusted.
 
 ```{r}
+#| label: control-for-population
+
 gapminder <- gapminder |>
   mutate(
     natural_disaster_deaths_per_100k = (natural_disaster_deaths / population) * 100000
@@ -70,6 +80,8 @@ Excluding variables that are being marked as removed due to missing data, we pre
 
 
 ```{r}
+#| label: logging-variables
+
 gapminder <- gapminder |>
   mutate(
     log_gdp = log(gdp),
@@ -89,27 +101,99 @@ This is an optional ungraded area for any extra EDA you would like to do now, li
 
 Choose between CV or a testing/training split for overfitting. Which one did you pick and why? If doing a training/testing split, do it here.
 
+We use an 80/20 training and testing split to evaluate how well our models generalize to countries that were not used during training. We chose this approach because it provides a separate dataset for evaluating model performance and checking for overfitting. If a model performs substantially better on the training data than on the testing data, this may indicate that it has learned patterns specific to the training countries rather than patterns that generalize to new countries.
+
 ## Regression model
 
 ### Which method are you using?
 
 State which method you are using. \### Missing values drop Should you be dropping missing values for your technique? If so are there variables you should drop before dropping rows with missing values? Put the code and explanation here.
 
+We will be using LASSO regression for this model. LASSO does not tolerate missing values, so we will remove those values. We will also remove the geo and name variables for being ID variables. In addition, the variables for cell phones, energy use, democracy, happiness, and log natural disaster deaths will also be removed for excessive missing data. Daily income and income level will be removed for worries that it could be too correlated with the prediction variable.
+
+```{r}
+#| label: regression-data
+
+regression_data <- gapminder |>
+  select(-geo, -name, -cell_phones, -energy_use_per_person, -democracy, -happiness, -log_natural_disaster_deaths_per_100k, -log_daily_income, -income_level) |>
+  na.omit()
+
+# Create an 80/20 stratified training/testing split
+set.seed(321)
+
+data_split <- initial_split(
+  regression_data,
+  prop = 0.80,
+  strata = log_gdp
+)
+
+train_data <- training(data_split)
+test_data <- testing(data_split)
+```
+
 ### Making model
 
 Make your regression model. Tune or feature select as suitable for your model.
+
+```{r}
+#| label: regression-model
+
+set.seed(321)
+
+# Creation of Model and Workflow
+gdp_recipe <- recipe(log_gdp ~ ., data = train_data)|>
+  step_dummy(all_nominal_predictors()) |>
+  step_normalize(all_numeric_predictors())
+
+lasso_spec <- linear_reg(
+  penalty = 0.01,
+  mixture = 1 
+) |>
+  set_engine("glmnet")
+
+lasso_workflow <- workflow() |>
+  add_recipe(gdp_recipe) |>
+  add_model(lasso_spec)
+
+lasso_fit <- fit(lasso_workflow, data = train_data)
+
+tidy(lasso_fit)
+```
 
 ### Which variables
 
 Which variables are in your final model/are the most important in your model? Any surprises? Any concerns?
 
-### Check for overfitting
+The most important variables in our gdp model are co2 per capita, hdi, poverty rate, and health spending. In fact, HDI had the largest coefficient by a very wide margin when compared to the second largest coefficient. This is based on the predictors with the largest non-zero coefficients in the fitted model. 
+The results are mostly expected as GDP tends to correlate with development, poverty, and public health. A concern may be that HDI could be strongly related to co2 emissions as a more developed country will produce more co2.
 
-Check for overfitting.
+### Check for overfitting
+```{r}
+#| label: regression-overfitting-check
+
+#Predictions of Training and Testing Data to Check for Overfitting
+train_predictions <- predict(lasso_fit, new_data = train_data)
+
+train_results <- train_data |>
+  select(log_gdp) |>
+  bind_cols(train_predictions)
+
+test_predictions <- predict(lasso_fit, new_data = test_data)
+
+test_results <- test_data |>
+  select(log_gdp) |>
+  bind_cols(test_predictions)
+
+testing_metrics <- metric_set(rmse, mse, mae, rsq)
+testing_metrics(train_results, truth = log_gdp, estimate = .pred)
+testing_metrics(test_results, truth = log_gdp, estimate = .pred)
+```
+
+We compared the model's performance on the training and testing datasets. If there is a larger difference in performance between the training and testing data, it may suggest the model is overfitting. However, the performance between the training and testing data was very similar, which suggests that the model did a good job at generalizing and didn't overfit.
 
 ### Evaluate model quality
 
-Evaluate model quality
+The RMSE and MAE are both low on the training and testing datasets, so the model did a good job at predicting the gdp of each country. The RSQ is very close to 1 for both datasets as well, which means that nearly all the variation in the data can be explained by the model. As mentioned previously, the model had comparable results when comparing performance on training and testing data, which suggests that the model is not overfitting. Based on all this information, the model is good.
 
 ## Classification model
 
