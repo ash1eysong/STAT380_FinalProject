@@ -5,15 +5,11 @@ format: pdf
 editor: visual
 ---
 
-Feel free to change render format to html using
-
 format: html
 
 self-contained: true
 
 ## Libraries and data load
-
-Put whatever libraries you use here.
 
 ```{r}
 library(tidyverse)
@@ -31,11 +27,9 @@ gapminder <- read_csv("gapminder_final_F26.csv")
 
 ## Exploratory data analysis(EDA) part 1
 
-For this section: Check for variables with missing data, units of variables, and for variables you need to log. You are also welcome to check for relationships between variables.
-
 ### Checking for missing data
 
-Check all variables for missing data. Which variables should you think about removing before modeling if missing data will cause problems? Do not remove them now, but do list them. From checking for missing data, we think that Democracy, Energy Use Per Person, Cell Phones, and Natural Disaster Deaths variables should be removed before modeling.
+From checking for missing data, we think that Democracy, Energy Use Per Person, Cell Phones, and Natural Disaster Deaths variables should be removed before modeling.
 
 ```{r}
 na_summary <- gapminder %>%
@@ -45,7 +39,7 @@ na_summary
 
 ### Units of variables
 
-Looking at the variables are there any where the units are not controlled for population? Fix that now. Any other concerns about units of measurement? The only variable that is not controlled for population is natural disaster deaths. There are some variables that are based on the entire population like GDP and other variables that are based on 100k people. However, this shouldn't be an issue as the metrics are population-adjusted.
+The only variable that is not controlled for population is natural disaster deaths. There are some variables that are based on the entire population like GDP and other variables that are based on 100k people. However, this shouldn't be an issue as the metrics are population-adjusted.
 
 ```{r}
 gapminder <- gapminder |>
@@ -56,8 +50,6 @@ gapminder <- gapminder |>
 ```
 
 ### Logging variables
-
-Which variables have you logged in the past? Which variables do you think you should log here additionally? This space is for graphing and then logging the variables in the data. Make sure to drop the unlogged values now so you do not accidently include both the logged and the unlogged value in the model.
 
 Excluding variables that are being marked as removed due to missing data, we previously logged population. In addition to population, we should also log gdp, daily income, health spending per person, energy use per person, and natural disaster deaths per 100k.
 
@@ -73,17 +65,51 @@ gapminder <- gapminder |>
   select(-gdp, -population, -daily_income, -health_spending_per_person, -natural_disaster_deaths_per_100k)
 ```
 
-### More EDA (optional)
-
-This is an optional ungraded area for any extra EDA you would like to do now, like checking variables vs. predictors
-
 ## CV or testing/training for overfitting
 
-Choose between CV or a testing/training split for overfitting. Which one did you pick and why? If doing a training/testing split, do it here.
+We use an 80/20 training and testing split to evaluate how well our models generalize to countries that were not used during training. We chose this approach because it provides a separate dataset for evaluating model performance and checking for overfitting. If a model performs substantially better on the training data than on the testing data, this may indicate that it has learned patterns specific to the training countries rather than patterns that generalize to new countries.
+
+```{r}
+#| label: classification-data-split
+
+# Prepare data for classification
+classification_data <- gapminder |>
+  select(
+    -geo,
+    -name,
+    -democracy,
+    -energy_use_per_person,
+    -cell_phones,
+    -log_natural_disaster_deaths_per_100k
+  ) |>
+  filter(!is.na(freedom_status)) |>
+  mutate(freedom_status = as.factor(freedom_status))
+
+# Create an 80/20 stratified training/testing split
+set.seed(321)
+
+data_split <- initial_split(
+  classification_data,
+  prop = 0.80,
+  strata = freedom_status
+)
+
+train_data <- training(data_split)
+test_data <- testing(data_split)
+
+# Check dimensions and outcome distribution
+dim(train_data)
+dim(test_data)
+
+count(train_data, freedom_status)
+count(test_data, freedom_status)
+```
 
 ## Regression model
 
 ### Which method are you using?
+
+**LASSO**
 
 State which method you are using. \### Missing values drop Should you be dropping missing values for your technique? If so are there variables you should drop before dropping rows with missing values? Put the code and explanation here.
 
@@ -107,262 +133,173 @@ Evaluate model quality
 
 ### Which method are you using?
 
-We are using a random forest classification model to predict a country's `freedom_status` based on its economic, demographic, health, and geographic characteristics.
+We use a random forest classification model to predict a country's `freedom_status` based on its economic, demographic, health, and geographic characteristics.
 
-Random forest classification combines multiple decision trees to classify observations. Each tree makes a prediction, and the final classification is determined by the majority vote across the trees. We chose this method because it can capture nonlinear relationships and interactions between predictors without requiring us to specify them in advance.
-
-### Missing values drop
-
-```{r}
-#| label: classification-data
-
-# Prepare data for classification
-classification_data <- gapminder |>
-  filter(!is.na(name)) |>
-  select(
-    -any_of(c(
-      "name",
-      "geo",
-      "democracy",
-      "energy_use_per_person",
-      "cell_phones",
-      "log_natural_disaster_deaths_per_100k"
-    ))
-  ) |>
-  filter(!is.na(freedom_status)) |>
-  mutate(freedom_status = as.factor(freedom_status))
-
-# Check the number of observations in each class
-count(classification_data, freedom_status)
-
-# Check dimensions
-dim(classification_data)
-```
-
-We keep the countries with a known classification outcome and remove identifier variables and predictors with substantial missingness. We'll impute missing values in the remaining predictors inside the recipe.
-
-### Split into Training and Testing
-
-We use stratified sampling so the proportions of Free, Partly Free, and Not Free countries are approximately preserved in both datasets.
-
-```{r}
-#| label: classification-split
-
-set.seed(321)
-
-classification_split <- initial_split(
-  classification_data,
-  prop = 0.80,
-  strata = freedom_status
-)
-
-classification_train <- training(classification_split)
-classification_test <- testing(classification_split)
-
-# Check dimensions
-dim(classification_train)
-dim(classification_test)
-
-# Check class distribution
-count(classification_train, freedom_status)
-count(classification_test, freedom_status)
-```
+Random forest combines predictions from multiple decision trees. Each tree makes its own classification, and the final prediction is determined by majority vote. We chose this method because it can capture nonlinear relationships and interactions between predictors without requiring us to specify them in advance.
 
 ### Making model
 
-We fit a random forest classification model using the training dataset. We use five-fold cross-validation to tune the number of predictors considered at each split (`mtry`) and the minimum number of observations required in a terminal node (`min_n`). We use 500 trees in the final forest.
+We fit the model using the training data and use 500 trees. Missing numerical predictors are imputed using their medians, while missing categorical predictors are imputed using their most frequent categories. The testing data are reserved for evaluating the model's ability to classify countries it has not seen before.
 
 ```{r}
-#| label: classification-model
+#| label: random-forest-model
 
-# Preprocess predictors
-classification_recipe <- recipe(
-  freedom_status ~ .,
-  data = classification_train
-) |>
+# Recipe for random forest
+rf_recipe <- recipe(freedom_status ~ ., data = train_data) |>
   step_impute_median(all_numeric_predictors()) |>
   step_impute_mode(all_nominal_predictors()) |>
   step_dummy(all_nominal_predictors()) |>
   step_zv(all_predictors())
 
-# Define random forest classification model
-rf_class_model <- rand_forest(
+# Random forest model
+rf_model <- rand_forest(
   trees = 500,
-  mtry = tune(),
-  min_n = tune()
+  mtry = 5,
+  min_n = 5
 ) |>
   set_engine("ranger", importance = "permutation") |>
   set_mode("classification")
 
 # Combine recipe and model
-classification_workflow <- workflow() |>
-  add_recipe(classification_recipe) |>
-  add_model(rf_class_model)
-```
+rf_workflow <- workflow() |>
+  add_recipe(rf_recipe) |>
+  add_model(rf_model)
 
-### Cross Validation Tuning
-
-```{r}
-#| label: classification-tuning
-
-set.seed(321)
-
-# 5-fold cross-validation
-classification_folds <- vfold_cv(
-  classification_train,
-  v = 5,
-  strata = freedom_status
+# Fit using training data
+rf_fit <- fit(
+  rf_workflow,
+  data = train_data
 )
 
-# Create tuning grid
-classification_grid <- grid_space_filling(
-  mtry(range = c(2L, 10L)),
-  min_n(range = c(2L, 20L)),
-  size = 12
-)
-
-# Tune model
-classification_tune <- tune_grid(
-  classification_workflow,
-  resamples = classification_folds,
-  grid = classification_grid,
-  metrics = metric_set(accuracy, bal_accuracy)
-)
-
-# Compare tuning results
-collect_metrics(classification_tune)
-```
-
-```{r}
-#| label: classification-final-model
-
-# Select best settings using balanced accuracy
-best_classification <- select_best(
-  classification_tune,
-  metric = "bal_accuracy"
-)
-
-best_classification
-
-# Finalize workflow
-final_classification_workflow <- finalize_workflow(
-  classification_workflow,
-  best_classification
-)
-
-# Fit final model using all training data
-set.seed(321)
-
-classification_fit <- fit(
-  final_classification_workflow,
-  data = classification_train
-)
-
-classification_fit
+rf_fit
 ```
 
 ### Which variables
 
+We examine variable importance to identify which characteristics contribute most to the random forest's predictions. Variables with higher importance values contribute more to the model's predictive performance. These values indicate predictive usefulness, not necessarily a causal relationship with freedom status.
+
 ```{r}
-#| label: classification-variable-importance
+#| label: random-forest-variable-importance
 
-# Extract variable importance from fitted random forest
-rf_importance <- extract_fit_engine(classification_fit)$variable.importance
+# Extract variable importance
+rf_importance <- extract_fit_parsnip(rf_fit)$fit$variable.importance
 
-# Create ranked importance table
-importance_table <- tibble(
+# Organize importance into a table
+rf_importance_table <- tibble(
   variable = names(rf_importance),
   importance = as.numeric(rf_importance)
 ) |>
   arrange(desc(importance))
 
-# Display top 15 variables
-importance_table |>
-  slice_max(order_by = importance, n = 15)
+rf_importance_table
+
+# Plot the 10 most important variables
+rf_importance_table |>
+  slice_max(order_by = importance, n = 10) |>
+  ggplot(aes(x = reorder(variable, importance),
+             y = importance)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Top 10 Variables in Random Forest Classification",
+    x = "Variable",
+    y = "Permutation Importance"
+  ) +
+  theme_minimal()
 ```
+
+The most important variable in the random forest was `corruption_index`, followed closely by `log_health_spending`. These two variables had noticeably higher permutation importance than the remaining predictors, suggesting that they contributed most to the model's ability to predict freedom status.
+
+Other important variables included `log_daily_income`, `log_gdp`, and `log_population`. This suggests that economic conditions and country development characteristics play an important role in distinguishing freedom-status categories. Alcohol consumption, education, HDI, median age, and CO₂ emissions also contributed to the model, although their importance was lower.
+
+Overall, the model relied on a combination of governance, economic, demographic, and health-related characteristics rather than one single predictor.
 
 ### Check for overfitting
 
+We compare the model's performance on the training and testing datasets. A large difference between training and testing accuracy may indicate overfitting. We also use a confusion matrix to examine which freedom-status categories the model predicts correctly and which categories it has difficulty distinguishing.
+
 ```{r}
-#| label: classification-overfitting
+#| label: random-forest-evaluation
 
-# Training predictions
-class_train_predictions <- predict(
-  classification_fit,
-  new_data = classification_train
+# Predictions on training data
+rf_train_predictions <- predict(
+  rf_fit,
+  new_data = train_data
+)
+
+# Predictions on testing data
+rf_test_predictions <- predict(
+  rf_fit,
+  new_data = test_data
+)
+
+# Training accuracy
+rf_train_results <- bind_cols(
+  train_data |> select(freedom_status),
+  rf_train_predictions
+)
+
+rf_train_accuracy <- accuracy(
+  rf_train_results,
+  truth = freedom_status,
+  estimate = .pred_class
+)
+
+# Testing accuracy
+rf_test_results <- bind_cols(
+  test_data |> select(freedom_status),
+  rf_test_predictions
+)
+
+rf_test_accuracy <- accuracy(
+  rf_test_results,
+  truth = freedom_status,
+  estimate = .pred_class
+)
+
+# Compare accuracy
+bind_rows(
+  rf_train_accuracy |> mutate(dataset = "Training"),
+  rf_test_accuracy |> mutate(dataset = "Testing")
 ) |>
-  bind_cols(classification_train |> select(freedom_status))
+  select(dataset, .metric, .estimate)
 
-# Testing predictions
-class_test_predictions <- predict(
-  classification_fit,
-  new_data = classification_test
-) |>
-  bind_cols(classification_test |> select(freedom_status))
-
-# Training metrics
-train_class_metrics <- class_train_predictions |>
-  metric_set(accuracy, bal_accuracy, kap)(
-    truth = freedom_status,
-    estimate = .pred_class
-  )
-
-# Testing metrics
-test_class_metrics <- class_test_predictions |>
-  metric_set(accuracy, bal_accuracy, kap)(
-    truth = freedom_status,
-    estimate = .pred_class
-  )
-
-train_class_metrics
-test_class_metrics
+# Confusion matrix on testing data
+conf_mat(
+  rf_test_results,
+  truth = freedom_status,
+  estimate = .pred_class
+)
 ```
+
+The model was evaluated on both the training and testing datasets to examine whether it generalized to countries it had not seen during training.
+
+The random forest had an out-of-bag prediction error of approximately 22.5%, which provides an additional estimate of prediction error using observations not included in each tree's bootstrap sample. We also compare training and testing performance to check whether the model performs substantially better on the training data.
 
 ### Evaluate model quality
 
 ```{r}
 #| label: classification-testing-metrics
 
-class_test_predictions |>
-  metric_set(accuracy, bal_accuracy, kap)(
+# Calculate testing accuracy
+accuracy(rf_test_results,
+         truth = freedom_status,
+         estimate = .pred_class)
+
+# Calculate balanced accuracy
+bal_accuracy(rf_test_results,
+             truth = freedom_status,
+             estimate = .pred_class)
+
+# Calculate Cohen's kappa
+kap(rf_test_results,
     truth = freedom_status,
-    estimate = .pred_class
-  )
+    estimate = .pred_class)
 ```
 
-```{r}
-#| label: classification-confusion-matrix
+On the testing dataset, the random forest achieved an accuracy of 62.5%, meaning it correctly classified approximately 63% of the countries. Its balanced accuracy was 70.6%, indicating that performance was better when accounting for the distribution of observations across the different freedom-status categories. The Cohen's kappa value was 0.423, suggesting moderate agreement between the model's predictions and the actual classifications beyond what would be expected by chance.
 
-class_confusion <- conf_mat(
-  class_test_predictions,
-  truth = freedom_status,
-  estimate = .pred_class
-)
-
-class_confusion
-
-# Visualize confusion matrix
-autoplot(class_confusion, type = "heatmap") +
-  labs(
-    title = "Random Forest Classification Confusion Matrix",
-    x = "Predicted Freedom Status",
-    y = "Actual Freedom Status"
-  ) +
-  theme_minimal()
-```
-
-```{r}
-#| label: classification-class-results
-
-class_test_predictions |>
-  group_by(freedom_status) |>
-  summarise(
-    countries = n(),
-    correctly_classified = sum(.pred_class == freedom_status),
-    accuracy = mean(.pred_class == freedom_status),
-    .groups = "drop"
-  )
-```
+The difference between accuracy and balanced accuracy suggests that the model's performance varies across freedom-status categories. Overall, the random forest demonstrates some ability to predict freedom status, although its accuracy indicates that there is still room for improvement.
 
 ## Variable selection comparison
 
