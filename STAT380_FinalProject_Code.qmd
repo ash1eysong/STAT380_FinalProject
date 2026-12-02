@@ -360,8 +360,6 @@ We're using k-means on the scaled quantitative variables since it gives every co
 
 ### Missing values drop
 
-Should you be dropping missing values for your technique? If so are there variables you should drop before dropping rows with missing values? Put the code and explanation here.
-
 k-means and PCA can't use a row with an NA so every country needs a value for every variable we cluster on. The file has 273 rows but 79 of them are blank territories with no name, so we start with the 194 real countries. From there we drop the four variables we already flagged in the missing data section, which are `democracy`, `energy_use_per_person`, `cell_phones` and the logged natural disaster deaths, and we also drop `happiness` since it's missing for 58 countries which is more than `cell_phones` at 48. After that we drop any country that still has an NA, which leaves 129 of the 194.
 
 ```{r}
