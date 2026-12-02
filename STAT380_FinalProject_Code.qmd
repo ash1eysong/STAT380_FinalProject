@@ -293,50 +293,31 @@ We compare the model's performance on the training and testing datasets. A large
 ```{r}
 #| label: random-forest-evaluation
 
-# Predictions on training data
-rf_train_predictions <- predict(
-  rf_fit,
-  new_data = train_data
-)
+rf_train_predictions <- predict(rf_fit, new_data = train_data)
+rf_test_predictions <- predict(rf_fit, new_data = test_data)
 
-# Predictions on testing data
-rf_test_predictions <- predict(
-  rf_fit,
-  new_data = test_data
-)
-
-# Training results
 rf_train_results <- bind_cols(
-  train_data |> select(freedom_status),
+  train_data |> 
+    mutate(freedom_status = as.factor(freedom_status)) |>
+    select(freedom_status),
   rf_train_predictions
-)
+) |>
+  mutate(.pred_class = as.factor(.pred_class))
 
-# Testing results
 rf_test_results <- bind_cols(
-  test_data |> select(freedom_status),
+  test_data |> 
+    mutate(freedom_status = as.factor(freedom_status)) |>
+    select(freedom_status),
   rf_test_predictions
-)
+) |>
+  mutate(.pred_class = as.factor(.pred_class))
 
-# Training accuracy
-accuracy(
-  rf_train_results,
-  truth = freedom_status,
-  estimate = .pred_class
-)
+# Training and testing accuracy
+accuracy(rf_train_results, truth = freedom_status, estimate = .pred_class)
+accuracy(rf_test_results, truth = freedom_status, estimate = .pred_class)
 
-# Testing accuracy
-accuracy(
-  rf_test_results,
-  truth = freedom_status,
-  estimate = .pred_class
-)
-
-# Confusion matrix on testing data
-conf_mat(
-  rf_test_results,
-  truth = freedom_status,
-  estimate = .pred_class
-)
+# Testing confusion matrix
+conf_mat(rf_test_results, truth = freedom_status, estimate = .pred_class)
 ```
 
 The random forest achieved 100% accuracy on the training data but only 60.71% accuracy on the testing data. This large difference suggests that the model is overfitting, showing it learned the training observations extremely well but did not generalize as effectively to new countries.
@@ -654,50 +635,31 @@ knn_fit
 ```{r}
 #| label: knn-evaluation
 
-# Predictions on training data
-knn_train_predictions <- predict(
-  knn_fit,
-  new_data = train_data
-)
+knn_train_predictions <- predict(knn_fit, new_data = train_data)
+knn_test_predictions <- predict(knn_fit, new_data = test_data)
 
-# Predictions on testing data
-knn_test_predictions <- predict(
-  knn_fit,
-  new_data = test_data
-)
-
-# Training results
 knn_train_results <- bind_cols(
-  train_data |> select(freedom_status),
+  train_data |> 
+    mutate(freedom_status = as.factor(freedom_status)) |>
+    select(freedom_status),
   knn_train_predictions
-)
+) |>
+  mutate(.pred_class = as.factor(.pred_class))
 
-# Testing results
 knn_test_results <- bind_cols(
-  test_data |> select(freedom_status),
+  test_data |> 
+    mutate(freedom_status = as.factor(freedom_status)) |>
+    select(freedom_status),
   knn_test_predictions
-)
+) |>
+  mutate(.pred_class = as.factor(.pred_class))
 
-# Training accuracy
-accuracy(
-  knn_train_results,
-  truth = freedom_status,
-  estimate = .pred_class
-)
+# Training and testing accuracy
+accuracy(knn_train_results, truth = freedom_status, estimate = .pred_class)
+accuracy(knn_test_results, truth = freedom_status, estimate = .pred_class)
 
-# Testing accuracy
-accuracy(
-  knn_test_results,
-  truth = freedom_status,
-  estimate = .pred_class
-)
-
-# Confusion matrix on testing data
-conf_mat(
-  knn_test_results,
-  truth = freedom_status,
-  estimate = .pred_class
-)
+# Testing confusion matrix
+conf_mat(knn_test_results, truth = freedom_status, estimate = .pred_class)
 ```
 
 Our KNN model achieved 60.71% testing accuracy, meaning it correctly classified approximately 61% of the countries. Its balanced accuracy was 70.61%, suggesting that it performed reasonably well across the three freedom-status categories. Cohen's Kappa was 0.409, indicating moderate agreement between the model's predictions and the actual classifications.
