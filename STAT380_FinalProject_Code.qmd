@@ -278,6 +278,67 @@ Goal: Represent the most interesting parts of the relationship possible. This wi
 
 Goal: Represent the most interesting parts of the relationship possible. This will probably require making a number of graphs and picking the best one. You'll want to use this best one in your paper.
 
+```{r}
+#| label: regression-eda
+
+selected_vars <- c("co2_per_capita", "hdi", "poverty_rate", "log_health_spending")
+
+eda_long <- regression_data |>
+  select(log_gdp, all_of(selected_vars)) |>
+  pivot_longer(
+    cols = all_of(selected_vars),
+    names_to = "predictor",
+    values_to = "value"
+  )
+
+ggplot(eda_long, aes(x = value, y = log_gdp)) +
+  geom_point(alpha = 0.25, color = "#2878B5") +
+  facet_wrap(~ predictor, scales = "free_x") +
+  labs(
+    title = "GDP and the LASSO-selected predictors",
+    x = "Predictor Values",
+    y = "Log GDP",
+    caption = "Points are training observations; red lines show LOESS trends."
+  ) +
+  theme_minimal()
+```
+The faceted scatterplots show the shape and direction of each of the most important variable's association with log GDP. From the graphs, we can see that poverty rate and co2 per capita have a nonlinear relationship with GDP, while heath spending and hdi have a more linear relationship with GDP. 
+
+```{r}
+#| label: hdi-co2-relationship
+
+ggplot(regression_data, aes(x = hdi, y = co2_per_capita, color = log_gdp)) +
+  geom_point(alpha = 0.65) +
+  geom_smooth(aes(x = hdi, y = co2_per_capita), inherit.aes = FALSE,
+              method = "loess", formula = y ~ x, se = FALSE,
+              color = "black", data = train_data) +
+  scale_color_viridis_c() +
+  labs(
+    title = "HDI and CO2 emissions per capita",
+    x = "Human Development Index",
+    y = "CO2 per capita",
+    color = "Log GDP"
+  ) +
+  theme_minimal()
+```
+This plot checks whether HDI and CO2 per capita move together and whether log GDP varies across that relationship. The strong HDI-CO2 pattern supports the concern that the predictors may overlap in the model, but doesn't establish that one causes the other.
+
+```{r}
+#| label: regression-eda-correlations
+
+correlation_summary <- regression_data |>
+  summarise(
+    co2_per_capita = cor(co2_per_capita, log_gdp),
+    hdi = cor(hdi, log_gdp),
+    poverty_rate = cor(poverty_rate, log_gdp),
+    health_spending = cor(log_health_spending, log_gdp)
+  ) |>
+  pivot_longer(everything(), names_to = "relationship")
+
+correlation_summary
+```
+This table summarizes the direction and strength of the correlation between each of the important variables and logged GDP. From the table, we can see that CO2 per Capita and Poverty Rate are moderately correlated with GDP, but HDI and Health Spending are strongly correlated with GDP.
+
 ### Other additional EDA (optional)
 
 This is a space for additional EDA that is related to your clustering/PCA or additional question. Make sure to describe your graphs. You may want to compute some statistics as well.
