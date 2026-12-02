@@ -662,7 +662,7 @@ accuracy(knn_test_results, truth = freedom_status, estimate = .pred_class)
 conf_mat(knn_test_results, truth = freedom_status, estimate = .pred_class)
 ```
 
-Our KNN model achieved 60.71% testing accuracy, meaning it correctly classified approximately 61% of the countries. Its balanced accuracy was 70.61%, suggesting that it performed reasonably well across the three freedom-status categories. Cohen's Kappa was 0.409, indicating moderate agreement between the model's predictions and the actual classifications.
+Our KNN model achieved 60.71% testing accuracy, meaning it correctly classified approximately 61% of the countries. Its balanced accuracy was 70.61%, suggesting that it performed reasonably well across the three freedom-status categories.
 
 The confusion matrix shows that the model correctly classified 7 Free countries, 5 Not Free countries, and 5 Partly Free countries. It performed best at identifying Free and Not Free countries, but had more difficulty distinguishing Partly Free countries, often misclassifying them as Free or Not Free.
 
