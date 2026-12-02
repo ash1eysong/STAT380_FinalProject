@@ -80,7 +80,7 @@ gapminder <- gapminder |>
 We use an 80/20 training and testing split to evaluate how well our models generalize to countries that were not used during training. We chose this approach because it provides a separate dataset for evaluating model performance and checking for overfitting. If a model performs substantially better on the training data than on the testing data, this may indicate that it has learned patterns specific to the training countries rather than patterns that generalize to new countries.
 
 ```{r}
-#| label: classification-data-split
+#| label: data-split
 
 # Prepare data for classification
 classification_data <- gapminder |>
@@ -94,6 +94,8 @@ classification_data <- gapminder |>
   ) |>
   filter(!is.na(freedom_status)) |>
   mutate(freedom_status = as.factor(freedom_status))
+
+
 
 # Create an 80/20 stratified training/testing split
 set.seed(321)
@@ -216,6 +218,20 @@ Random forest combines predictions from multiple decision trees. Each tree makes
 We fit the model using the training data and use 500 trees. Missing numerical predictors are imputed using their medians, while missing categorical predictors are imputed using their most frequent categories. The testing data are reserved for evaluating the model's ability to classify countries it has not seen before.
 
 ```{r}
+# Recreate classification training/testing split
+set.seed(321)
+
+classification_split <- initial_split(
+  classification_data,
+  prop = 0.80,
+  strata = freedom_status
+)
+
+train_data <- training(classification_split)
+test_data <- testing(classification_split)
+```
+
+```{r}
 #| label: random-forest-model
 
 # Recipe for random forest
@@ -282,7 +298,7 @@ rf_importance_table |>
   theme_minimal()
 ```
 
-The most important variable in the random forest was `corruption_index`, followed by `co2_per_capita` and `log_health_spending`. These variables had the highest permutation importance values, suggesting that they contributed most to the model's ability to predict freedom status.
+The most important variable in the random forest was `corruption_index`, followed closely by `log_health_spending`. These variables had the highest permutation importance values, suggesting that they contributed most to the model's ability to predict freedom status.
 
 Overall, the results suggest that a combination of governance, environmental, economic, health, and demographic characteristics helps distinguish between countries with different freedom-status classifications. Interestingly, corruption index was considerably more important than the other predictors, highlighting the potential importance of institutional quality in predicting a country's freedom status.
 
@@ -320,21 +336,21 @@ accuracy(rf_test_results, truth = freedom_status, estimate = .pred_class)
 conf_mat(rf_test_results, truth = freedom_status, estimate = .pred_class)
 ```
 
-The random forest achieved 100% accuracy on the training data but only 60.71% accuracy on the testing data. This large difference suggests that the model is overfitting, showing it learned the training observations extremely well but did not generalize as effectively to new countries.
+The random forest achieved 100% accuracy on the training data but only 60% accuracy on the testing data. This large difference suggests that the model is overfitting, showing it learned the training observations extremely well but did not generalize as effectively to new countries.
 
 ### Evaluate model quality
 
-The random forest achieved 60.71% accuracy on the testing data, correctly classifying approximately 61% of the countries. The confusion matrix shows that the model correctly identified 7 Free countries, 3 Not Free countries, and 7 Partly Free countries. It had the most difficulty distinguishing countries classified as Not Free from those classified as Partly Free.
+The random forest achieved 60% accuracy on the testing data, correctly classifying approximately 60% of the countries. The confusion matrix shows that the model correctly identified 13 Free countries, 7 Not Free countries, and 4 Partly Free countries.
 
-Overall, the model has moderate predictive performance on unseen data, with testing accuracy of approximately 61%. The difference between training and testing accuracy indicates that the model may be too complex and is fitting patterns specific to the training data rather than consistently identifying patterns that apply to other countries, though it is still accurate over half of the time.
+Overall, the model has moderate predictive performance on unseen data, with testing accuracy of approximately 60%. The difference between training and testing accuracy indicates that the model may be too complex and is fitting patterns specific to the training data rather than consistently identifying patterns that apply to other countries, though it is still accurate over half of the time.
 
 ## Variable selection comparison
 
-The LASSO regression and random forest shared several important predictors, including `co2_per_capita`, `hdi`, and `log_health_spending`. This suggests that environmental conditions, human development, and health investment are relevant to both GDP and freedom status.
+[*The LASSO regression and random forest shared several important predictors, including `co2_per_capita`, `hdi`, and `log_health_spending`. This suggests that environmental conditions, human development, and health investment are relevant to both GDP and freedom status.*]{.underline}
 
-However, there were some differences. LASSO identified `hdi` as its strongest predictor of GDP, followed by `co2_per_capita`, `poverty_rate`, and health spending. Random forest identified `corruption_index` as the most important predictor of freedom status, followed by `co2_per_capita` and health spending.
+[*However, there were some differences. LASSO identified `hdi` as its strongest predictor of GDP, followed by `co2_per_capita`, `poverty_rate`, and health spending. Random forest identified `corruption_index` as the most important predictor of freedom status, followed by `co2_per_capita` and health spending.*]{.underline}
 
-We expected development-related variables to be important in both models. One surprise was how strongly corruption index contributed to predicting freedom status, suggesting that institutional factors may be especially important when distinguishing between freedom categories.
+[*We expected development-related variables to be important in both models. One surprise was how strongly corruption index contributed to predicting freedom status, suggesting that institutional factors may be especially important when distinguishing between freedom categories.*]{.underline}
 
 ## Clustering and PCA
 
@@ -662,11 +678,9 @@ accuracy(knn_test_results, truth = freedom_status, estimate = .pred_class)
 conf_mat(knn_test_results, truth = freedom_status, estimate = .pred_class)
 ```
 
-Our KNN model achieved 60.71% testing accuracy, meaning it correctly classified approximately 61% of the countries. Its balanced accuracy was 70.61%, suggesting that it performed reasonably well across the three freedom-status categories.
+The confusion matrix shows that the model correctly classified 13 Free countries, 4 Not Free countries, and 5 Partly Free countries. It performed best at identifying Free countries, but had more difficulty distinguishing Partly Free and Not Free countries, often misclassifying them.
 
-The confusion matrix shows that the model correctly classified 7 Free countries, 5 Not Free countries, and 5 Partly Free countries. It performed best at identifying Free and Not Free countries, but had more difficulty distinguishing Partly Free countries, often misclassifying them as Free or Not Free.
-
-Overall, KNN provided moderate predictive performance. Its testing accuracy was the same as the random forest's 60.71%, although its balanced accuracy was higher. This suggests that KNN may have handled the different freedom-status categories more evenly. The results also raise the question of whether countries with similar economic, demographic, and health characteristics necessarily share similar levels of political freedom.
+Overall, KNN provided moderate predictive performance, with a 55% accuracy rate, which is slightly over half of the time. Its testing accuracy was the lower than our random forest model. The results also raise the question of whether countries with similar economic, demographic, and health characteristics necessarily share similar levels of political freedom, and if they heavily impact each other, or if it is simply a generalization made by the models.
 
 ## Additional EDA
 
