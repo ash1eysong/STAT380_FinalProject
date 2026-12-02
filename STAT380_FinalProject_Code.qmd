@@ -346,11 +346,11 @@ Overall, the model has moderate predictive performance on unseen data, with test
 
 ## Variable selection comparison
 
-[*The LASSO regression and random forest shared several important predictors, including `co2_per_capita`, `hdi`, and `log_health_spending`. This suggests that environmental conditions, human development, and health investment are relevant to both GDP and freedom status.*]{.underline}
+The LASSO regression and random forest shared several important predictors, including `co2_per_capita`, `hdi`, and `log_health_spending`. This suggests that environmental conditions, human development, and health investment are relevant when predicting both GDP and freedom status.
 
-[*However, there were some differences. LASSO identified `hdi` as its strongest predictor of GDP, followed by `co2_per_capita`, `poverty_rate`, and health spending. Random forest identified `corruption_index` as the most important predictor of freedom status, followed by `co2_per_capita` and health spending.*]{.underline}
+However, the models identified different variables as most important. LASSO identified `hdi` as its strongest predictor of GDP, followed by `co2_per_capita`, `poverty_rate`, and `log_health_spending`. In contrast, random forest identified `corruption_index` as its most important predictor of freedom status, followed by `log_health_spending`, `log_daily_income`, and `log_gdp`.
 
-[*We expected development-related variables to be important in both models. One surprise was how strongly corruption index contributed to predicting freedom status, suggesting that institutional factors may be especially important when distinguishing between freedom categories.*]{.underline}
+We expected development-related variables to be important in both models, which was reflected in the results. One interesting finding was the importance of corruption index in predicting freedom status. This suggests that institutional factors may play an important role in distinguishing between countries with different freedom classifications.
 
 ## Clustering and PCA
 
