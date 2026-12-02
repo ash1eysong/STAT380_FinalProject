@@ -29,7 +29,7 @@ Load the data here
 gapminder <- read_csv("gapminder_final_F26.csv")
 ```
 
-## Exploratory data analysis(EDA) part 1
+## Exploratory data analysis (EDA) Part 1
 
 ### Checking for missing data
 
@@ -121,10 +121,6 @@ We use an 80/20 training and testing split to evaluate how well our models gener
 
 ### Which method are you using?
 
-**LASSO**
-
-State which method you are using. \### Missing values drop Should you be dropping missing values for your technique? If so are there variables you should drop before dropping rows with missing values? Put the code and explanation here.
-
 We will be using LASSO regression for this model. LASSO does not tolerate missing values, so we will remove those values. We will also remove the geo and name variables for being ID variables. In addition, the variables for cell phones, energy use, democracy, happiness, and log natural disaster deaths will also be removed for excessive missing data. Daily income and income level will be removed for worries that it could be too correlated with the prediction variable.
 
 ```{r}
@@ -148,8 +144,6 @@ test_data <- testing(data_split)
 ```
 
 ### Making model
-
-Make your regression model. Tune or feature select as suitable for your model.
 
 ```{r}
 #| label: regression-model
@@ -178,12 +172,10 @@ tidy(lasso_fit)
 
 ### Which variables
 
-Which variables are in your final model/are the most important in your model? Any surprises? Any concerns?
-
-The most important variables in our gdp model are co2 per capita, hdi, poverty rate, and health spending. In fact, HDI had the largest coefficient by a very wide margin when compared to the second largest coefficient. This is based on the predictors with the largest non-zero coefficients in the fitted model. 
-The results are mostly expected as GDP tends to correlate with development, poverty, and public health. A concern may be that HDI could be strongly related to co2 emissions as a more developed country will produce more co2.
+The most important variables in our gdp model are co2 per capita, hdi, poverty rate, and health spending. In fact, HDI had the largest coefficient by a very wide margin when compared to the second largest coefficient. This is based on the predictors with the largest non-zero coefficients in the fitted model. The results are mostly expected as GDP tends to correlate with development, poverty, and public health. A concern may be that HDI could be strongly related to co2 emissions as a more developed country will produce more co2.
 
 ### Check for overfitting
+
 ```{r}
 #| label: regression-overfitting-check
 
@@ -391,10 +383,6 @@ What were the similarities and the difference between the variables selected for
 
 ### Which clustering method are you using? Which variable will you compare?
 
-State which method you are using.
-
-State which categorical variable you will use as a hold out.
-
 We're using k-means on the scaled quantitative variables since it gives every country exactly one cluster number which makes it easy to compare against a category afterward, and the hold out variable is `world_4region`, which we keep out of the clustering completely so we can check the clusters against it at the end.
 
 ### Missing values drop
@@ -426,13 +414,9 @@ The countries we lose aren't spread evenly. We keep 44 of 54 African and 36 of 4
 
 ### Will you use categorical variables in your clusters?
 
-Will you use categorical variables in your clusters? If so how will you deal with them and where did you get that information from? If not, why not?
-
 No we're only using the 26 quantitative variables. k-means works with Euclidean distance which is only valid for continuous variables, and a category like `freedom_status` would have to be turned into dummy columns that don't have any real distance between them. The Wicked Good Data post on clustering mixed data makes the same point and says to use Gower distance with PAM if categorical variables are needed. We skip that since `income_level` mostly repeats what `log_daily_income` already says and the other four categorical variables would be a small part of the data anyway.
 
 ### Making clusters
-
-Make your clusters. Tune for how many clusters as part of the process.
 
 We scale every variable first so they all have mean 0 and standard deviation 1, since otherwise `log_gdp` with values around 9 would count for way more than `hdi` with values under 1. Then we try 1 to 10 clusters and look at three checks, the elbow in the total within sum of squares, the average silhouette width, and the gap statistic. We use `nstart = 25` so each k-means run tries 25 random starts and keeps the best one.
 
@@ -506,8 +490,6 @@ count(cluster_data, cluster)
 
 ### Cluster quality
 
-Evaluate cluster metrics on your final clusters.
-
 ```{r}
 #| label: cluster-quality
 
@@ -527,8 +509,6 @@ final_km$betweenss / final_km$totss
 The 3 clusters have 41, 53 and 35 countries and the average silhouette is 0.288, which is in the weak range by the usual rule of thumb, so the countries don't fall into three tight separate groups. Cluster 1 is the tightest at 0.41 and cluster 2 the loosest at 0.20 which makes sense since it's the middle group sitting between the other two, and 7 of the 11 countries with a negative silhouette are in it. On the other side the between cluster variation is 57.5% of the total, so the clusters do pick up a lot of the structure even though the edges between them are blurry.
 
 ### Check against hold out categorical variable
-
-Did the clusters match your hold out categorical variable. Make a graph that shows the relationship and discuss.
 
 ```{r}
 #| label: cluster-vs-region
@@ -559,8 +539,6 @@ The clusters match the regions partly. The adjusted Rand index is 0.39 so it's w
 
 ### PCA
 
-Perform PCA on your quantitative variables.
-
 We run `prcomp()` on the same 26 quantitative variables with `scale. = TRUE`, which is the same scaling we used for the clusters, and then turn the standard deviations into eigenvalues and the share of variance each component explains.
 
 ```{r}
@@ -577,8 +555,6 @@ head(pca_var, 8)
 ```
 
 ### Which components?
-
-Which components would you use of your PCA?
 
 ```{r}
 #| label: scree-plot
@@ -597,8 +573,6 @@ pca_var |>
 The first component is huge with an eigenvalue of 15.4 and 59.4% of the variance, and then it drops to 2.0 for the second and 1.5 for the third, so the elbow is right after PC1. By the rule of keeping eigenvalues above 1 we would keep the first 5 components, which add up to 80.9% of the variance, but components 2 to 5 only add between 4% and 8% each. We use the first two for our graphs since PC1 is the one that matters and PC2 is the next biggest at 7.7%, which puts us at 67.1% of the variance, and if we wanted 80% of it for something like a model we would need all 5.
 
 ### Loading/biplot
-
-Make a loading plot/biplot for the first two components. You may additionally want to make a bar chart of the coefficents. What does this tell you about the PCA components and your variables?
 
 ```{r}
 #| label: loading-bars
@@ -634,8 +608,6 @@ pca_loadings |>
 PC1 is a development scale. Almost every variable has a loading around 0.2 in size, with `child_per_woman`, `child_mortality`, `maternal_mortality`, `poverty_rate` and `traffic_deaths` pushing it up and `hdi`, `log_gdp`, `life_exp`, `internet`, `basic_sanitation` and `median_age` pushing it down, so a low PC1 score is a rich healthy country and a high one is a poor country. The variables that barely load on PC1 are `log_population`, `inflation`, `labor_force_rate`, `suicide_rate` and `murder_rate`, which means they don't follow development much. PC2 is mostly `suicide_rate` at 0.45, `alcohol_per_person` at 0.43 and `labor_force_rate` at 0.40, with `corruption_index` and `poverty_rate` behind them, and `electricity_access`, `water_access` and `basic_sanitation` pointing the other way, so it's a second axis that isn't really about development.
 
 ### Compare to clusters
-
-Make a graph of your clusters, your hold out category, and the first two components of your PCA. What does this tell you about your clusters?
 
 ```{r}
 #| label: pca-clusters
