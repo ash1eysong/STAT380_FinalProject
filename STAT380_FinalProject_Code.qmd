@@ -1,13 +1,18 @@
 ---
 title: "STAT 380 Final Project"
 author: "Ashley Song, Ian Peralta, Bryan Xiao"
-format: pdf
+format:
+  pdf:
+    include-in-header:
+      text: |
+        \usepackage{fvextra}
+        \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+        \RecustomVerbatimEnvironment{verbatim}{Verbatim}{breaklines}
+execute:
+  warning: false
+  message: false
 editor: visual
 ---
-
-format: html
-
-self-contained: true
 
 ## Libraries and data load
 
@@ -19,6 +24,15 @@ library(ggplot2)
 library(tidymodels)
 library(rpart)
 library(rpart.plot)
+
+# turns column names into readable labels for the graphs
+nice_names <- function(x) {
+  x |>
+    str_replace_all("_", " ") |>
+    str_to_sentence() |>
+    str_replace_all(c("Hdi" = "HDI", "Co2" = "CO2", "[Gg]dp" = "GDP", "Life exp" = "Life expectancy",
+                      "Urban pop" = "Urban population", "Child per woman" = "Children per woman"))
+}
 ```
 
 Load the data here
@@ -33,19 +47,33 @@ gapminder <- read_csv("gapminder_final_F26.csv")
 
 ### Checking for missing data
 
-From checking for missing data, we think that Democracy, Energy Use Per Person, Cell Phones, and Natural Disaster Deaths variables should be removed before modeling.
+From checking for missing data, we think that Democracy, Energy Use Per Person, Cell Phones, Happiness, and Natural Disaster Deaths variables should be removed before modeling.
 
 ```{r}
 #| label: missing-value-checking
 
-na_summary <- gapminder %>%
-  summarise(across(everything(), ~ sum(is.na(.))))
-na_summary
+na_summary <- gapminder |>
+  summarise(across(everything(), ~ sum(is.na(.)))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "missing_all_rows")
+
+# rows with no name are blank territories so we also count only the real countries
+na_countries <- gapminder |>
+  filter(!is.na(name)) |>
+  summarise(across(everything(), ~ sum(is.na(.)))) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "missing_countries")
+
+na_summary |>
+  left_join(na_countries, by = "variable") |>
+  filter(missing_all_rows > 0) |>
+  arrange(desc(missing_countries), desc(missing_all_rows)) |>
+  print(n = Inf)
 ```
+
+Out of the 194 real countries `energy_use_per_person` is missing for 153, `natural_disaster_deaths` for 94, `happiness` for 58, `cell_phones` for 48 and `democracy` for 29, and every other variable is missing for 20 or fewer. The regression and clustering drop all five while the classification keeps `happiness` and fills in its missing values.
 
 ### Units of variables
 
-The only variable that is not controlled for population is natural disaster deaths. There are some variables that are based on the entire population like GDP and other variables that are based on 100k people. However, this shouldn't be an issue as the metrics are population-adjusted.
+The only variable that is not controlled for population is natural disaster deaths. The other variables are already on a comparable scale, for example `gdp` is per person and others are percentages, indexes or rates like the ones based on 100k people, so this shouldn't be an issue.
 
 ```{r}
 #| label: control-for-population
@@ -59,7 +87,20 @@ gapminder <- gapminder |>
 
 ### Logging variables
 
-Excluding variables that are being marked as removed due to missing data, we previously logged population. In addition to population, we should also log gdp, daily income, health spending per person, energy use per person, and natural disaster deaths per 100k.
+We previously logged population. Here we also log gdp, daily income and health spending per person since, along with population, they're heavily right skewed with a few countries far above everyone else, which the first graph shows, and they're much closer to symmetric after logging, which the second graph shows. We log natural disaster deaths per 100k for the same reason even though it gets dropped for missing data, and we skip energy use since it's removed anyway. Nothing is scaled at this point, scaling happens inside the methods that need it, which are LASSO, KNN, k-means and PCA, while the random forest doesn't need it.
+
+```{r}
+#| label: logging-before
+
+gapminder |>
+  select(gdp, population, daily_income, health_spending_per_person) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "value") |>
+  ggplot(mapping = aes(x = value)) +
+  geom_histogram(bins = 30) +
+  facet_wrap(~ variable, scales = "free", labeller = as_labeller(nice_names)) +
+  labs(title = "Variables Before Logging", x = "Value", y = "Number of Countries") +
+  theme_minimal()
+```
 
 ```{r}
 #| label: logging-variables
@@ -75,15 +116,29 @@ gapminder <- gapminder |>
   select(-gdp, -population, -daily_income, -health_spending_per_person, -natural_disaster_deaths_per_100k)
 ```
 
+```{r}
+#| label: logging-after
+
+gapminder |>
+  select(log_gdp, log_population, log_daily_income, log_health_spending) |>
+  pivot_longer(everything(), names_to = "variable", values_to = "value") |>
+  ggplot(mapping = aes(x = value)) +
+  geom_histogram(bins = 30) +
+  facet_wrap(~ variable, scales = "free", labeller = as_labeller(nice_names)) +
+  labs(title = "Variables After Logging", x = "Logged Value", y = "Number of Countries") +
+  theme_minimal()
+```
+
 ## CV or testing/training for overfitting
 
-We use an 80/20 training and testing split to evaluate how well our models generalize to countries that were not used during training. We chose this approach because it provides a separate dataset for evaluating model performance and checking for overfitting. If a model performs substantially better on the training data than on the testing data, this may indicate that it has learned patterns specific to the training countries rather than patterns that generalize to new countries.
+We use an 80/20 training and testing split to evaluate how well our models generalize to countries that were not used during training. We chose this approach because it provides a separate dataset for evaluating model performance and checking for overfitting. If a model performs substantially better on the training data than on the testing data, this may indicate that it has learned patterns specific to the training countries rather than patterns that generalize to new countries. Inside the training data we also use 10 fold cross validation to tune and check settings, so the testing countries are only used at the end.
 
 ```{r}
 #| label: data-split
 
 # Prepare data for classification
 classification_data <- gapminder |>
+  filter(!is.na(name)) |>
   select(
     -geo,
     -name,
@@ -92,8 +147,7 @@ classification_data <- gapminder |>
     -cell_phones,
     -log_natural_disaster_deaths_per_100k
   ) |>
-  filter(!is.na(freedom_status)) |>
-  mutate(freedom_status = as.factor(freedom_status))
+  mutate(world_4region = as.factor(world_4region))
 
 
 
@@ -103,7 +157,7 @@ set.seed(321)
 data_split <- initial_split(
   classification_data,
   prop = 0.80,
-  strata = freedom_status
+  strata = world_4region
 )
 
 train_data <- training(data_split)
@@ -113,17 +167,19 @@ test_data <- testing(data_split)
 dim(train_data)
 dim(test_data)
 
-count(train_data, freedom_status)
-count(test_data, freedom_status)
+count(train_data, world_4region)
+count(test_data, world_4region)
 ```
-
-We use an 80/20 training and testing split to evaluate how well our models generalize to countries that were not used during training. We chose this approach because it provides a separate dataset for evaluating model performance and checking for overfitting. If a model performs substantially better on the training data than on the testing data, this may indicate that it has learned patterns specific to the training countries rather than patterns that generalize to new countries.
 
 ## Regression model
 
 ### Which method are you using?
 
-We will be using LASSO regression for this model. LASSO does not tolerate missing values, so we will remove those values. We will also remove the geo and name variables for being ID variables. In addition, the variables for cell phones, energy use, democracy, happiness, and log natural disaster deaths will also be removed for excessive missing data. Daily income and income level will be removed for worries that it could be too correlated with the prediction variable.
+We will be using LASSO regression for this model. We chose LASSO because we have a lot of predictors compared to only about 100 training countries and many of them are strongly related to each other, and LASSO shrinks the slopes and sets the unhelpful ones to exactly zero so it selects variables for us. Plain linear regression would keep every predictor, and a single regression tree is easier to read but only predicts in steps.
+
+### Missing values drop
+
+LASSO does not tolerate missing values, so we will remove those values. We will also remove the geo and name variables for being ID variables. In addition, the variables for cell phones, energy use, democracy, happiness, and log natural disaster deaths will also be removed for excessive missing data before dropping rows, so we keep as many countries as we can. Daily income and income level will be removed for worries that it could be too correlated with the prediction variable. This leaves 129 countries.
 
 ```{r}
 #| label: regression-data
@@ -143,6 +199,11 @@ data_split <- initial_split(
 
 train_data <- training(data_split)
 test_data <- testing(data_split)
+
+# saved so the later graphs use the regression countries
+regression_train <- train_data
+
+c(all = nrow(regression_data), training = nrow(train_data), testing = nrow(test_data))
 ```
 
 ### Making model
@@ -150,16 +211,14 @@ test_data <- testing(data_split)
 ```{r}
 #| label: regression-model
 
-set.seed(321)
-
 # Creation of Model and Workflow
 gdp_recipe <- recipe(log_gdp ~ ., data = train_data)|>
   step_dummy(all_nominal_predictors()) |>
   step_normalize(all_numeric_predictors())
 
 lasso_spec <- linear_reg(
-  penalty = 0.01,
-  mixture = 1 
+  penalty = tune(),
+  mixture = 1
 ) |>
   set_engine("glmnet")
 
@@ -167,14 +226,75 @@ lasso_workflow <- workflow() |>
   add_recipe(gdp_recipe) |>
   add_model(lasso_spec)
 
-lasso_fit <- fit(lasso_workflow, data = train_data)
+# pick the penalty with 10 fold cross validation on the training data
+set.seed(321)
+lasso_folds <- vfold_cv(train_data, v = 10)
 
-tidy(lasso_fit)
+set.seed(321)
+lasso_tuned <- tune_grid(
+  lasso_workflow,
+  resamples = lasso_folds,
+  grid = tibble(penalty = 10^seq(-4, 0, length.out = 40)),
+  metrics = metric_set(rmse)
+)
+
+best_penalty <- select_best(lasso_tuned, metric = "rmse")
+best_penalty
+
+lasso_fit <- lasso_workflow |>
+  finalize_workflow(best_penalty) |>
+  fit(data = train_data)
+
+# every predictor LASSO kept, biggest slope first
+tidy(lasso_fit) |>
+  filter(term != "(Intercept)", estimate != 0) |>
+  arrange(desc(abs(estimate))) |>
+  print(n = Inf)
 ```
+
+```{r}
+#| label: regression-penalty-plot
+
+collect_metrics(lasso_tuned) |>
+  ggplot(mapping = aes(x = penalty, y = mean)) +
+  geom_line() +
+  geom_point() +
+  geom_vline(xintercept = best_penalty$penalty, linetype = "dashed") +
+  scale_x_log10() +
+  labs(title = "LASSO Penalty vs Cross Validated RMSE",
+       x = "Penalty on Log Scale", y = "Cross Validated RMSE") +
+  theme_minimal()
+```
+
+The cross validated RMSE is lowest at a penalty of about 0.023, which is the dashed line.
 
 ### Which variables
 
-The most important variables in our gdp model are co2 per capita, hdi, poverty rate, and health spending. In fact, HDI had the largest coefficient by a very wide margin when compared to the second largest coefficient. This is based on the predictors with the largest non-zero coefficients in the fitted model. The results are mostly expected as GDP tends to correlate with development, poverty, and public health. A concern may be that HDI could be strongly related to co2 emissions as a more developed country will produce more co2.
+At the tuned penalty LASSO keeps 11 terms. The most important variables in our gdp model are hdi with a slope of 0.70, poverty rate at -0.21, health spending at 0.17 and co2 per capita at 0.10, and since the predictors are normalized we can compare the slopes directly. HDI has the largest coefficient by a very wide margin, and the rest of the kept terms are all smaller than 0.05. The results are mostly expected as GDP tends to correlate with development, poverty, and public health. A concern may be that HDI is strongly related to the other predictors, and it's partly built from income per person so using it to predict GDP is somewhat circular, which we check by refitting without it.
+
+```{r}
+#| label: regression-without-hdi
+
+no_hdi_fit <- workflow() |>
+  add_recipe(
+    recipe(log_gdp ~ ., data = select(train_data, -hdi)) |>
+      step_dummy(all_nominal_predictors()) |>
+      step_normalize(all_numeric_predictors())
+  ) |>
+  add_model(lasso_spec) |>
+  finalize_workflow(best_penalty) |>
+  fit(data = select(train_data, -hdi))
+
+tidy(no_hdi_fit) |>
+  filter(term != "(Intercept)") |>
+  arrange(desc(abs(estimate))) |>
+  head(5)
+
+augment(no_hdi_fit, new_data = select(test_data, -hdi)) |>
+  rmse(truth = log_gdp, estimate = .pred)
+```
+
+Without `hdi` the testing RMSE only goes from 0.222 to 0.237 and health spending takes over as the biggest slope at 0.46, so the model doesn't depend on `hdi` to work well.
 
 ### Check for overfitting
 
@@ -203,28 +323,36 @@ We compared the model's performance on the training and testing datasets. If the
 
 ### Evaluate model quality
 
-The RMSE and MAE are both low on the training and testing datasets, so the model did a good job at predicting the gdp of each country. The RSQ is very close to 1 for both datasets as well, which means that nearly all the variation in the data can be explained by the model. As mentioned previously, the model had comparable results when comparing performance on training and testing data, which suggests that the model is not overfitting. Based on all this information, the model is good.
+The RMSE and MAE are both low on the training and testing datasets, with a testing RMSE of about 0.22 and MAE of about 0.15 on the log scale, which means a typical prediction is off by something like 25% or less in actual GDP, so the model did a good job at predicting the gdp of each country. The RSQ is about 0.97 for both datasets as well, which means that nearly all the variation in the data can be explained by the model. As mentioned previously, the model had comparable results when comparing performance on training and testing data, which suggests that the model is not overfitting. Based on all this information, the model is good.
+
+The model leaves us with a few questions, which are whether it would still work on the countries we dropped for missing data, whether health spending drives GDP or GDP drives health spending, and how well we could do using only variables that aren't built from income.
 
 ## Classification model
 
 ### Which method are you using?
 
-We use a random forest classification model to predict a country's `freedom_status` based on its economic, demographic, health, and geographic characteristics.
+We use a random forest classification model to predict a country's `world_4region`, which is the region of the world in 4 categories as defined by the UN, based on its economic, demographic, health, and geographic characteristics.
 
-Random forest combines predictions from multiple decision trees. Each tree makes its own classification, and the final prediction is determined by majority vote. We chose this method because it can capture nonlinear relationships and interactions between predictors without requiring us to specify them in advance.
+Random forest combines predictions from multiple decision trees. Each tree makes its own classification, and the final prediction is determined by majority vote. We chose this method because it can capture nonlinear relationships and interactions between predictors without requiring us to specify them in advance. It also handles four classes without any extra setup, and it's much less likely to chase noise than a single tree, though it's harder to explain than a tree or a logistic regression.
+
+### Missing values drop
+
+We remove `geo` and `name` since they're IDs, along with `democracy`, `energy_use_per_person`, `cell_phones` and the logged natural disaster deaths for missing data. We only keep the 194 real countries since the other rows have no name. We don't drop any other rows, instead the recipe fills missing numbers with the training median and missing categories with the training mode, so we keep countries that are only missing something like `happiness`, which has the most missing values at 58.
 
 ### Making model
 
 We fit the model using the training data and use 500 trees. Missing numerical predictors are imputed using their medians, while missing categorical predictors are imputed using their most frequent categories. The testing data are reserved for evaluating the model's ability to classify countries it has not seen before.
 
 ```{r}
+#| label: classification-split
+
 # Recreate classification training/testing split
 set.seed(321)
 
 classification_split <- initial_split(
   classification_data,
   prop = 0.80,
-  strata = freedom_status
+  strata = world_4region
 )
 
 train_data <- training(classification_split)
@@ -235,7 +363,7 @@ test_data <- testing(classification_split)
 #| label: random-forest-model
 
 # Recipe for random forest
-rf_recipe <- recipe(freedom_status ~ ., data = train_data) |>
+rf_recipe <- recipe(world_4region ~ ., data = train_data) |>
   step_impute_median(all_numeric_predictors()) |>
   step_impute_mode(all_nominal_predictors()) |>
   step_dummy(all_nominal_predictors()) |>
@@ -266,7 +394,7 @@ rf_fit
 
 ### Which variables
 
-We examine variable importance to identify which characteristics contribute most to the random forest's predictions. Variables with higher importance values contribute more to the model's predictive performance. These values indicate predictive usefulness, not necessarily a causal relationship with freedom status.
+We examine variable importance to identify which characteristics contribute most to the random forest's predictions. Variables with higher importance values contribute more to the model's predictive performance. These values indicate predictive usefulness, not necessarily a causal relationship with region.
 
 ```{r}
 #| label: random-forest-variable-importance
@@ -295,16 +423,17 @@ rf_importance_table |>
     x = "Variable",
     y = "Permutation Importance"
   ) +
+  scale_x_discrete(labels = nice_names) +
   theme_minimal()
 ```
 
-The most important variable in the random forest was `corruption_index`, followed closely by `log_health_spending`. These variables had the highest permutation importance values, suggesting that they contributed most to the model's ability to predict freedom status.
+The most important variables in the random forest were `maternal_mortality` and `median_age` which are nearly tied, followed by `murder_rate` and `child_per_woman`. These variables had the highest permutation importance values, suggesting that they contributed most to the model's ability to predict region.
 
-Overall, the results suggest that a combination of governance, environmental, economic, health, and demographic characteristics helps distinguish between countries with different freedom-status classifications. Interestingly, corruption index was considerably more important than the other predictors, highlighting the potential importance of institutional quality in predicting a country's freedom status.
+Overall, the results suggest that a combination of demographic, health, safety, and development characteristics helps distinguish between the four regions. Interestingly, `murder_rate` makes the top four even though it isn't much of a development measure, which likely helps with picking out the Americas. All of the predictors stay in the forest, and the importance values tell us which ones are doing the work.
 
 ### Check for overfitting
 
-We compare the model's performance on the training and testing datasets. A large difference between training and testing accuracy may indicate overfitting. We also use a confusion matrix to examine which freedom-status categories the model predicts correctly and which categories it has difficulty distinguishing.
+We compare the model's performance on the training and testing datasets. A large difference between training and testing accuracy may indicate overfitting. We also use a confusion matrix to examine which regions the model predicts correctly and which categories it has difficulty distinguishing.
 
 ```{r}
 #| label: random-forest-evaluation
@@ -314,43 +443,77 @@ rf_test_predictions <- predict(rf_fit, new_data = test_data)
 
 rf_train_results <- bind_cols(
   train_data |> 
-    mutate(freedom_status = as.factor(freedom_status)) |>
-    select(freedom_status),
+    mutate(world_4region = as.factor(world_4region)) |>
+    select(world_4region),
   rf_train_predictions
 ) |>
   mutate(.pred_class = as.factor(.pred_class))
 
 rf_test_results <- bind_cols(
   test_data |> 
-    mutate(freedom_status = as.factor(freedom_status)) |>
-    select(freedom_status),
+    mutate(world_4region = as.factor(world_4region)) |>
+    select(world_4region),
   rf_test_predictions
 ) |>
   mutate(.pred_class = as.factor(.pred_class))
 
 # Training and testing accuracy
-accuracy(rf_train_results, truth = freedom_status, estimate = .pred_class)
-accuracy(rf_test_results, truth = freedom_status, estimate = .pred_class)
+accuracy(rf_train_results, truth = world_4region, estimate = .pred_class)
+accuracy(rf_test_results, truth = world_4region, estimate = .pred_class)
 
 # Testing confusion matrix
-conf_mat(rf_test_results, truth = freedom_status, estimate = .pred_class)
+conf_mat(rf_test_results, truth = world_4region, estimate = .pred_class)
+
+# saved for the text below
+rf_train_acc <- accuracy(rf_train_results, truth = world_4region, estimate = .pred_class)$.estimate
+rf_test_acc <- accuracy(rf_test_results, truth = world_4region, estimate = .pred_class)$.estimate
+rf_cm <- table(rf_test_results$.pred_class, rf_test_results$world_4region)
 ```
 
-The random forest achieved 100% accuracy on the training data but only 60% accuracy on the testing data. This large difference suggests that the model is overfitting, showing it learned the training observations extremely well but did not generalize as effectively to new countries.
+```{r}
+#| label: random-forest-cv
+
+# 10 fold cross validation on the training data
+set.seed(321)
+class_folds <- vfold_cv(train_data, v = 10, strata = world_4region)
+
+# same recipe plus step_novel in case a fold is missing a rare category
+rf_cv_workflow <- workflow() |>
+  add_recipe(
+    recipe(world_4region ~ ., data = train_data) |>
+      step_impute_median(all_numeric_predictors()) |>
+      step_impute_mode(all_nominal_predictors()) |>
+      step_novel(all_nominal_predictors()) |>
+      step_dummy(all_nominal_predictors()) |>
+      step_zv(all_predictors())
+  ) |>
+  add_model(rf_model)
+
+set.seed(321)
+rf_cv <- fit_resamples(rf_cv_workflow, resamples = class_folds, metrics = metric_set(accuracy))
+collect_metrics(rf_cv)
+rf_cv_acc <- collect_metrics(rf_cv)$mean
+
+# accuracy from always guessing the most common training class
+baseline_acc <- mean(test_data$world_4region == names(which.max(table(train_data$world_4region))))
+baseline_acc
+```
+
+The random forest achieved `r round(100 * rf_train_acc)`% accuracy on the training data and `r round(100 * rf_test_acc, 1)`% accuracy on the testing data. This gap points to some overfitting, though a forest almost always scores near perfect on its own training rows, so we also ran 10 fold cross validation on the training data which gives `r round(100 * rf_cv_acc, 1)`%. That's a much more honest number than the training accuracy and it's close to the testing result, so we'd expect about that on new countries.
 
 ### Evaluate model quality
 
-The random forest achieved 60% accuracy on the testing data, correctly classifying approximately 60% of the countries. The confusion matrix shows that the model correctly identified 13 Free countries, 7 Not Free countries, and 4 Partly Free countries.
+The random forest achieved `r round(100 * rf_test_acc, 1)`% accuracy on the testing data, which easily beats the `r round(100 * baseline_acc, 1)`% we'd get by always guessing the most common training region. The confusion matrix shows that the model correctly identified `r rf_cm["americas", "americas"]` of `r sum(rf_cm[, "americas"])` countries in the Americas, `r rf_cm["asia", "asia"]` of `r sum(rf_cm[, "asia"])` in Asia, `r rf_cm["africa", "africa"]` of `r sum(rf_cm[, "africa"])` in Africa and `r rf_cm["europe", "europe"]` of `r sum(rf_cm[, "europe"])` in Europe.
 
-Overall, the model has moderate predictive performance on unseen data, with testing accuracy of approximately 60%. The difference between training and testing accuracy indicates that the model may be too complex and is fitting patterns specific to the training data rather than consistently identifying patterns that apply to other countries, though it is still accurate over half of the time.
+Overall, the model predicts unseen countries well, with testing accuracy of about `r round(100 * rf_test_acc, 1)`%. Most of its mistakes are countries it wrongly calls Asian, mainly European and African ones, which makes sense since Asia covers very different countries, and the testing set is small so each country moves the accuracy by a few points. This leaves us asking what makes those countries look Asian, and whether variables about geography, culture or history would help more than economic and health ones.
 
 ## Variable selection comparison
 
-The LASSO regression and random forest shared several important predictors, including `co2_per_capita`, `hdi`, and `log_health_spending`. This suggests that environmental conditions, human development, and health investment are relevant when predicting both GDP and freedom status.
+The LASSO regression and random forest didn't share many of their most important predictors. None of the variables LASSO keeps make the random forest's top 10, the closest is `water_access` at 11th, while `alcohol_per_person`, `poverty_rate`, `log_health_spending` and `hdi` sit between 13th and 17th. They still matter a little for both models but they aren't what drives the forest.
 
-However, the models identified different variables as most important. LASSO identified `hdi` as its strongest predictor of GDP, followed by `co2_per_capita`, `poverty_rate`, and `log_health_spending`. In contrast, random forest identified `corruption_index` as its most important predictor of freedom status, followed by `log_health_spending`, `log_daily_income`, and `log_gdp`.
+The models identified different variables as most important. LASSO identified `hdi` as its strongest predictor of GDP, followed by `poverty_rate`, `log_health_spending`, and `co2_per_capita`. In contrast, random forest identified `maternal_mortality` and `median_age` as its most important predictors of region, followed by `murder_rate` and `child_per_woman`.
 
-We expected development-related variables to be important in both models, which was reflected in the results. One interesting finding was the importance of corruption index in predicting freedom status. This suggests that institutional factors may play an important role in distinguishing between countries with different freedom classifications.
+We expected development-related variables to be important in both models, which was only partly reflected in the results since the forest leans on population and health outcomes more than money. One interesting finding was the importance of `murder_rate` in predicting region. This suggests that regions differ in ways that income and development alone don't capture. Some of the gap also comes from the methods, since LASSO tends to keep one of a group of related variables while the forest spreads importance across them.
 
 ## Clustering and PCA
 
@@ -360,7 +523,7 @@ We're using k-means on the scaled quantitative variables since it gives every co
 
 ### Missing values drop
 
-k-means and PCA can't use a row with an NA so every country needs a value for every variable we cluster on. The file has 273 rows but 79 of them are blank territories with no name, so we start with the 194 real countries. From there we drop the four variables we already flagged in the missing data section, which are `democracy`, `energy_use_per_person`, `cell_phones` and the logged natural disaster deaths, and we also drop `happiness` since it's missing for 58 countries which is more than `cell_phones` at 48. After that we drop any country that still has an NA, which leaves 129 of the 194.
+k-means and PCA can't use a row with an NA so every country needs a value for every variable we cluster on. The file has 273 rows but 79 of them are blank territories with no name, so we start with the 194 real countries. From there we drop the five variables we already flagged in the missing data section, which are `democracy`, `energy_use_per_person`, `cell_phones`, `happiness` and the logged natural disaster deaths, and `happiness` is missing for 58 countries which is more than `cell_phones` at 48. After that we drop any country that still has an NA, which leaves 129 of the 194.
 
 ```{r}
 #| label: cluster-data
@@ -417,6 +580,8 @@ k_check |> select(k, wss, silhouette, ari)
 
 ```{r}
 #| label: choose-k-plot
+#| fig-width: 9
+#| fig-height: 4
 
 bind_rows(
   k_check |> transmute(k, method = "Total Within Sum of Squares", value = wss),
@@ -489,6 +654,7 @@ table(Cluster = cluster_data$cluster, Region = cluster_data$world_4region)
 cluster_data |>
   ggplot(mapping = aes(x = world_4region, fill = cluster)) +
   geom_bar(position = "fill") +
+  scale_x_discrete(labels = str_to_title) +
   labs(title = "Share of Each World Region in Each Cluster",
        x = "World Region", y = "Share of Countries", fill = "Cluster") +
   theme_minimal()
@@ -547,6 +713,7 @@ The first component is huge with an eigenvalue of 15.4 and 59.4% of the variance
 
 ```{r}
 #| label: loading-bars
+#| fig-height: 6
 
 pca_loadings <- as_tibble(pca_result$rotation[, 1:2], rownames = "variable")
 
@@ -556,6 +723,7 @@ pca_loadings |>
   ggplot(mapping = aes(x = loading, y = variable)) +
   geom_col() +
   facet_wrap(~ component) +
+  scale_y_discrete(labels = nice_names) +
   labs(title = "Loadings of the First Two Principal Components",
        x = "Loading", y = "Variable") +
   theme_minimal()
@@ -568,15 +736,15 @@ pca_loadings |>
   ggplot(mapping = aes(x = PC1, y = PC2)) +
   geom_segment(mapping = aes(x = 0, y = 0, xend = PC1, yend = PC2),
                arrow = arrow(length = unit(0.15, "cm"))) +
-  geom_text(mapping = aes(label = variable, hjust = if_else(PC1 < 0, 1.1, -0.1)),
+  geom_text(mapping = aes(label = nice_names(variable), hjust = if_else(PC1 < 0, 1.1, -0.1)),
             size = 2.5, check_overlap = TRUE) +
-  scale_x_continuous(expand = expansion(mult = 0.3)) +
+  scale_x_continuous(expand = expansion(mult = 0.4)) +
   labs(title = "Loading Plot for the First Two Components",
        x = "PC1 Loading", y = "PC2 Loading") +
   theme_minimal()
 ```
 
-PC1 is a development scale. Almost every variable has a loading around 0.2 in size, with `child_per_woman`, `child_mortality`, `maternal_mortality`, `poverty_rate` and `traffic_deaths` pushing it up and `hdi`, `log_gdp`, `life_exp`, `internet`, `basic_sanitation` and `median_age` pushing it down, so a low PC1 score is a rich healthy country and a high one is a poor country. The variables that barely load on PC1 are `log_population`, `inflation`, `labor_force_rate`, `suicide_rate` and `murder_rate`, which means they don't follow development much. PC2 is mostly `suicide_rate` at 0.45, `alcohol_per_person` at 0.43 and `labor_force_rate` at 0.40, with `corruption_index` and `poverty_rate` behind them, and `electricity_access`, `water_access` and `basic_sanitation` pointing the other way, so it's a second axis that isn't really about development.
+The loading plot leaves off a few labels that would sit on top of each other, and the bar chart above it names every variable. PC1 is a development scale. Almost every variable has a loading around 0.2 in size, with `child_per_woman`, `child_mortality`, `maternal_mortality`, `poverty_rate` and `traffic_deaths` pushing it up and `hdi`, `log_gdp`, `life_exp`, `internet`, `basic_sanitation` and `median_age` pushing it down, so a low PC1 score is a rich healthy country and a high one is a poor country. The variables that barely load on PC1 are `log_population`, `inflation`, `labor_force_rate`, `suicide_rate` and `murder_rate`, which means they don't follow development much. PC2 is mostly `suicide_rate` at 0.45, `alcohol_per_person` at 0.43 and `labor_force_rate` at 0.40, with `corruption_index` and `poverty_rate` behind them, and `electricity_access`, `water_access` and `basic_sanitation` pointing the other way, so it's a second axis that isn't really about development.
 
 ### Compare to clusters
 
@@ -594,11 +762,12 @@ pca_scores |>
   geom_point(size = 2.5) +
   geom_text(data = filter(pca_scores, name %in% edge_names),
             mapping = aes(label = name), size = 3, vjust = -0.8, show.legend = FALSE) +
-  scale_shape_manual(values = c(16, 17, 15, 18)) +
+  scale_shape_manual(values = c(16, 17, 15, 18), labels = str_to_title) +
   scale_x_continuous(expand = expansion(mult = c(0.12, 0.2))) +
   scale_y_continuous(expand = expansion(mult = 0.1)) +
   labs(title = "Countries on the First Two Principal Components",
-       x = "PC1", y = "PC2", color = "Cluster", shape = "World Region") +
+       x = "PC1 with 59.4% of Variance", y = "PC2 with 7.7% of Variance",
+       color = "Cluster", shape = "World Region") +
   theme_minimal()
 
 pca_scores |>
@@ -606,19 +775,60 @@ pca_scores |>
   summarise(mean_PC1 = mean(PC1), mean_PC2 = mean(PC2))
 ```
 
-The clusters line up along PC1 in order, with mean scores of -4.15 for cluster 1, -0.39 for cluster 2 and 5.46 for cluster 3, so the three clusters are really three slices of the same development scale and there's no gap in the cloud of points between them. That matches the weak silhouette from before since the middle cluster touches both of the others. PC2 doesn't separate the clusters much except that cluster 2 sits lower, with a mean of -1.20 against 0.95 and 0.71. The shapes show the same thing the bar chart did, with the European triangles on the left, the African points on the right, and Asia and the Americas mixed together in the middle.
+The clusters line up along PC1 in order, with mean scores of -4.15 for cluster 1, -0.39 for cluster 2 and 5.46 for cluster 3, so the three clusters are really three slices of the same development scale and there's no gap in the cloud of points between them. That matches the weak silhouette from before since the middle cluster touches both of the others. PC2 doesn't separate the clusters much except that cluster 2 sits lower, with a mean of -1.20 against 0.95 and 0.71. The shapes show the same thing the bar chart did, with the European diamonds on the left, the African points on the right, and Asia and the Americas mixed together in the middle.
+
+### Comparison to the classification model
+
+Our classification model predicts `world_4region`, which is also the variable we held out of the clustering, so we can compare how well each one recovers region.
+
+```{r}
+#| label: cluster-vs-classification
+
+region_table <- table(Cluster = cluster_data$cluster, Region = cluster_data$world_4region)
+region_table
+
+# accuracy if each cluster just guessed its most common region
+cluster_acc <- sum(apply(region_table, 1, max)) / sum(region_table)
+# accuracy from always guessing the most common region
+cluster_base <- max(colSums(region_table)) / sum(region_table)
+c(cluster_guess = cluster_acc, always_most_common = cluster_base)
+
+# random forest testing confusion matrix, rows are predictions
+rf_cm
+```
+
+Guessing the most common region in each cluster would be right `r round(100 * cluster_acc)`% of the time compared to `r round(100 * cluster_base)`% for always guessing the most common one, while the random forest got `r round(100 * rf_test_acc, 1)`% on its testing countries. That isn't a perfect side by side since the clusters are scored on the same 129 countries we built them from, but the forest still comes out ahead which makes sense since it was trained on region and the clusters never saw it. The biggest difference is the Americas, no cluster has them as its most common region so the clusters never guess them, while the forest gets `r rf_cm["americas", "americas"]` of `r sum(rf_cm[, "americas"])` right on the testing set. Both do well at telling Africa and Europe apart.
+
+The clusters and PCA leave us with a few questions, which are why Asia and the Americas fall into the same middle cluster, what's behind the low second component scores in the Middle East and North Africa, and which variables let the forest pick out the Americas when the clusters can't.
 
 ## Your question
 
 **Can a country's freedom status be predicted based on the characteristics of its most similar countries?**
 
-We will use K-Nearest Neighbors (KNN) classification to predict a country's freedom status based on its socioeconomic and demographic characteristics. KNN classifies each country by looking at the freedom-status categories of its five most similar countries in the training data. We chose this method because it provides a different approach from random forest and allows us to investigate whether countries with similar characteristics tend to have similar freedom classifications. We will use the same 80/20 split.
+We will use K-Nearest Neighbors (KNN) classification to predict a country's freedom status based on its socioeconomic and demographic characteristics. KNN classifies each country by looking at the freedom-status categories of its five most similar countries in the training data. We chose this method because it provides a different approach from the random forest we used on region and allows us to investigate whether countries with similar characteristics tend to have similar freedom classifications. We use an 80/20 split again, this time stratified on `freedom_status` using the 193 countries that have one.
 
 ```{r}
 #| label: knn-model
 
+# split for freedom status
+freedom_data <- gapminder |>
+  select(-geo, -name, -democracy, -energy_use_per_person, -cell_phones,
+         -log_natural_disaster_deaths_per_100k) |>
+  filter(!is.na(freedom_status)) |>
+  mutate(freedom_status = as.factor(freedom_status))
+
+set.seed(321)
+freedom_split <- initial_split(freedom_data, prop = 0.80, strata = freedom_status)
+knn_train <- training(freedom_split)
+knn_test <- testing(freedom_split)
+
+# folds for tuning and accuracy from always guessing the most common training class
+set.seed(321)
+knn_folds <- vfold_cv(knn_train, v = 10, strata = freedom_status)
+knn_baseline <- mean(knn_test$freedom_status == names(which.max(table(knn_train$freedom_status))))
+
 # Preprocess predictors
-knn_recipe <- recipe(freedom_status ~ ., data = train_data) |>
+knn_recipe <- recipe(freedom_status ~ ., data = knn_train) |>
   step_impute_median(all_numeric_predictors()) |>
   step_impute_mode(all_nominal_predictors()) |>
   step_dummy(all_nominal_predictors()) |>
@@ -640,20 +850,65 @@ knn_workflow <- workflow() |>
 # Fit model using training data
 knn_fit <- fit(
   knn_workflow,
-  data = train_data
+  data = knn_train
 )
 
 knn_fit
 ```
 
 ```{r}
+#| label: knn-tuning
+
+# try odd values of k with 10 fold cross validation on the training data
+knn_tune_workflow <- workflow() |>
+  add_recipe(
+    recipe(freedom_status ~ ., data = knn_train) |>
+      step_impute_median(all_numeric_predictors()) |>
+      step_impute_mode(all_nominal_predictors()) |>
+      step_novel(all_nominal_predictors()) |>
+      step_dummy(all_nominal_predictors()) |>
+      step_zv(all_predictors()) |>
+      step_normalize(all_numeric_predictors())
+  ) |>
+  add_model(
+    nearest_neighbor(neighbors = tune()) |>
+      set_engine("kknn") |>
+      set_mode("classification")
+  )
+
+set.seed(321)
+knn_tuned <- tune_grid(
+  knn_tune_workflow,
+  resamples = knn_folds,
+  grid = tibble(neighbors = seq(1, 45, 2)),
+  metrics = metric_set(accuracy)
+)
+
+show_best(knn_tuned, metric = "accuracy", n = 5)
+knn_cv_acc <- collect_metrics(knn_tuned) |>
+  filter(neighbors == 5) |>
+  pull(mean)
+
+collect_metrics(knn_tuned) |>
+  ggplot(mapping = aes(x = neighbors, y = mean)) +
+  geom_line() +
+  geom_point() +
+  geom_vline(xintercept = 5, linetype = "dashed") +
+  labs(title = "Number of Neighbors vs Cross Validated Accuracy",
+       x = "Number of Neighbors", y = "Cross Validated Accuracy") +
+  theme_minimal()
+```
+
+Cross validation on the training data gives k = 5 an accuracy of about `r round(100 * knn_cv_acc, 1)`%, which is less than half a point behind the best value at k = 7, and the accuracy mostly drops off once k gets past 11, so we keep 5 neighbors.
+
+```{r}
 #| label: knn-evaluation
 
-knn_train_predictions <- predict(knn_fit, new_data = train_data)
-knn_test_predictions <- predict(knn_fit, new_data = test_data)
+knn_train_predictions <- predict(knn_fit, new_data = knn_train)
+knn_test_predictions <- predict(knn_fit, new_data = knn_test)
 
 knn_train_results <- bind_cols(
-  train_data |> 
+  knn_train |> 
     mutate(freedom_status = as.factor(freedom_status)) |>
     select(freedom_status),
   knn_train_predictions
@@ -661,7 +916,7 @@ knn_train_results <- bind_cols(
   mutate(.pred_class = as.factor(.pred_class))
 
 knn_test_results <- bind_cols(
-  test_data |> 
+  knn_test |> 
     mutate(freedom_status = as.factor(freedom_status)) |>
     select(freedom_status),
   knn_test_predictions
@@ -678,7 +933,7 @@ conf_mat(knn_test_results, truth = freedom_status, estimate = .pred_class)
 
 The confusion matrix shows that the model correctly classified 13 Free countries, 4 Not Free countries, and 5 Partly Free countries. It performed best at identifying Free countries, but had more difficulty distinguishing Partly Free and Not Free countries, often misclassifying them.
 
-Overall, KNN provided moderate predictive performance, with a 55% accuracy rate, which is slightly over half of the time. Its testing accuracy was the lower than our random forest model. The results also raise the question of whether countries with similar economic, demographic, and health characteristics necessarily share similar levels of political freedom, and if they heavily impact each other, or if it is simply a generalization made by the models.
+Overall, KNN provided moderate predictive performance, with a 55% accuracy rate, which is slightly over half of the time and better than the `r round(100 * knn_baseline, 1)`% from always guessing the most common class. The training accuracy of 100% doesn't tell us much since each training country counts itself as its closest neighbor, and compared to the `r round(100 * knn_cv_acc)`% from cross validation the testing result is quite a bit lower, so the model overfits some and the small testing set makes the number jump around. The results also raise the question of whether countries with similar economic, demographic, and health characteristics necessarily share similar levels of political freedom, and if they heavily impact each other, or if it is simply a generalization made by the models.
 
 ## Additional EDA
 
@@ -686,11 +941,126 @@ Overall, KNN provided moderate predictive performance, with a 55% accuracy rate,
 
 Make some visualizations of the relationship between the selected/most important variables in your model. Make sure to describe your graphs.
 
-Goal: Represent the most interesting parts of the relationship possible. This will probably require making a number of graphs and picking the best one. You'll want to use this best one in your paper. \### Additional EDA for classification Make some visualizations of the relationship between the selected/most important variables in your model. Make sure to describe your graphs. You may want to compute some statistics as well.
-
 Goal: Represent the most interesting parts of the relationship possible. This will probably require making a number of graphs and picking the best one. You'll want to use this best one in your paper.
 
-### Other additional EDA
+```{r}
+#| label: regression-eda
+
+selected_vars <- c("co2_per_capita", "hdi", "poverty_rate", "log_health_spending")
+
+eda_long <- regression_train |>
+  select(log_gdp, all_of(selected_vars)) |>
+  pivot_longer(
+    cols = all_of(selected_vars),
+    names_to = "predictor",
+    values_to = "value"
+  )
+
+ggplot(eda_long, aes(x = value, y = log_gdp)) +
+  geom_point(alpha = 0.4, color = "#2878B5") +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, color = "red") +
+  facet_wrap(~ predictor, scales = "free_x", labeller = as_labeller(nice_names)) +
+  labs(
+    title = "GDP and the LASSO-selected predictors",
+    x = "Predictor Values",
+    y = "Log GDP",
+    caption = "Points are training observations; red lines show LOESS trends."
+  ) +
+  theme_minimal()
+```
+The faceted scatterplots show the shape and direction of each of the most important variable's association with log GDP. From the graphs, we can see that poverty rate and co2 per capita have a nonlinear relationship with GDP, while health spending and hdi have a more linear relationship with GDP. 
+
+```{r}
+#| label: hdi-co2-relationship
+
+ggplot(regression_train, aes(x = hdi, y = co2_per_capita, color = log_gdp)) +
+  geom_point(alpha = 0.65) +
+  geom_smooth(aes(x = hdi, y = co2_per_capita), inherit.aes = FALSE,
+              method = "loess", formula = y ~ x, se = FALSE,
+              color = "black", data = regression_train) +
+  scale_color_viridis_c() +
+  labs(
+    title = "HDI and CO2 emissions per capita",
+    x = "Human Development Index",
+    y = "CO2 per capita",
+    color = "Log GDP"
+  ) +
+  theme_minimal()
+```
+This plot checks whether HDI and CO2 per capita move together and whether log GDP varies across that relationship. The strong HDI-CO2 pattern supports the concern that the predictors may overlap in the model, but doesn't establish that one causes the other.
+
+```{r}
+#| label: regression-eda-correlations
+
+correlation_summary <- regression_train |>
+  summarise(
+    co2_per_capita = cor(co2_per_capita, log_gdp),
+    hdi = cor(hdi, log_gdp),
+    poverty_rate = cor(poverty_rate, log_gdp),
+    health_spending = cor(log_health_spending, log_gdp)
+  ) |>
+  pivot_longer(everything(), names_to = "relationship")
+
+correlation_summary
+```
+This table summarizes the direction and strength of the correlation between each of the important variables and logged GDP. From the table, we can see that CO2 per Capita and Poverty Rate are moderately correlated with GDP, with Poverty Rate going in the negative direction, but HDI and Health Spending are very strongly correlated with GDP.
+
+### Additional EDA for classification
+
+Make some visualizations of the relationship between the selected/most important variables in your model. Make sure to describe your graphs. You may want to compute some statistics as well.
+
+```{r}
+#| label: classification-eda-age
+
+eda_class <- classification_data |>
+  mutate(region = str_to_title(world_4region))
+
+eda_class |>
+  ggplot(mapping = aes(x = region, y = median_age, color = region)) +
+  geom_jitter(width = 0.15, height = 0, alpha = 0.6) +
+  stat_summary(fun = median, geom = "crossbar", width = 0.6, color = "black") +
+  labs(title = "Median Age by World Region",
+       x = "World Region", y = "Median Age") +
+  theme_minimal() +
+  theme(legend.position = "none")
+```
+
+Each dot is a country and the black line is the regional median. Europe is the oldest with a typical median age of about 42, Africa is the youngest at about 19, and the Americas at about 33 and Asia at about 28 sit in between and overlap a lot, so age alone can't separate those two.
+
+```{r}
+#| label: classification-eda-murder
+
+eda_class |>
+  ggplot(mapping = aes(x = median_age, y = murder_rate, color = region)) +
+  geom_point(alpha = 0.7) +
+  scale_y_log10() +
+  labs(title = "Median Age and Murder Rate by World Region",
+       x = "Median Age", y = "Murder Rate on Log Scale",
+       color = "World Region") +
+  theme_minimal()
+```
+
+Adding `murder_rate` helps with the middle. A lot of countries in the Americas sit above Asian countries of a similar age, while African countries bunch up on the young side and European countries on the older side with mostly low murder rates, which matches the forest getting the Americas right.
+
+```{r}
+#| label: classification-eda-stats
+
+eda_class |>
+  group_by(region) |>
+  summarise(
+    countries          = n(),
+    median_age         = median(median_age, na.rm = TRUE),
+    maternal_mortality = median(maternal_mortality, na.rm = TRUE),
+    child_per_woman    = median(child_per_woman, na.rm = TRUE),
+    murder_rate        = median(murder_rate, na.rm = TRUE)
+  )
+```
+
+The medians for the top four forest variables tell the same story. Africa stands out with a maternal mortality of about 230, 3.8 children per woman and a median age of 19, Europe is at the other end with about 5, 1.5 and 42, and the Americas have a median murder rate of 14.4 compared to 2.1 in Asia and under 1 in Europe.
+
+### Other additional EDA (optional)
+
+This is a space for additional EDA that is related to your clustering/PCA or additional question. Make sure to describe your graphs. You may want to compute some statistics as well.
 
 To see what the clusters actually are we look at their averages in the original units, using the geometric mean for gdp since we logged it.
 
@@ -737,4 +1107,8 @@ The correlation between PC2 and `alcohol_per_person` is 0.61, so alcohol use is 
 
 What was the best discovery you made about the data?
 
+The best discovery for us was that countries mostly line up on one development scale, since the first principal component alone holds 59.4% of the variance and our three clusters sit in order along it. It shows up in the models too, `hdi` is by far the biggest slope when predicting GDP at 0.70 and the LASSO has a testing RMSE of only about 0.22 in log GDP. Region only follows that scale partly though. Africa and Europe sit toward opposite ends while Asia and the Americas share the middle, but the random forest could still predict region with `r round(100 * rf_test_acc, 1)`% testing accuracy, helped by things like `murder_rate` which has a median of 14.4 in the Americas against 2.1 in Asia.
+
 What questions do you wish the data could have answered that you did not yet explore?
+
+The biggest one is what actually separates Partly Free from Not Free countries, since our nearest neighbors model kept having trouble with those two and we'd want something about elections or the press. We also wish we could tell why Asia and the Americas land in the same middle cluster, and whether health spending drives GDP or it's the other way around. The data is a single snapshot and we lost a lot of countries to missing values, so we can't say if the middle cluster is moving toward the top one or if our results would hold for the countries we had to drop.
